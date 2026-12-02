@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Incus Terminal</title>
+  <link rel="stylesheet" href="./xterm.css" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0d1117;
+    }
+    #terminal {
+      width: 100%;
+      height: 100%;
+      padding: 4px;
+      box-sizing: border-box;
+    }
+    .xterm {
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="terminal"></div>
+  <script src="./xterm.js"></script>
+  <script src="./addon-fit.js"></script>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const wsUrl = params.get('ws');
+      const container = document.getElementById('terminal');
+
+      const term = new window.Terminal({
+        cursorBlink: true,
+        fontSize: 13,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        scrollback: 5000,
+        convertEol: false,
+        theme: {
+          background: '#0d1117',
+          foreground: '#e6edf3',
+          cursor: '#58a6ff',
+          selectionBackground: '#264f78'
+        }
+      });
+
+      const fitAddon = new window.FitAddon.FitAddon();
+      term.loadAddon(fitAddon);
+      term.open(container);
+
+      const utf8Encoder = new TextEncoder();
+      const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+      let ws = null;
+      let lastCols = 0;
+      let lastRows = 0;
+
+      function notifyResize() {
+        try {
+          fitAddon.fit();
+          if (term.cols !== lastCols || term.rows !== lastRows) {
+            lastCols = term.cols;
+            lastRows = term.rows;
+            if (window.AndroidBridge && window.AndroidBridge.onResize) {
+              window.AndroidBridge.onResize(term.cols, term.rows);
+            }
+          }
+        } catch (e) {
+          console.error('fit error', e);
+        }
+      }
+
+      notifyResize();
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => notifyResize()).observe(container);
+      }
+      window.addEventListener('resize', notifyResize);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', notifyResize);
+      }
+
+      if (!wsUrl) {
+        term.writeln('\r\n\x1b[31mError: URL WebSocket no proporcionada.\x1b[0m');
+        return;
+      }
+
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = function () {
+        notifyResize();
+        term.focus();
+        if (window.AndroidBridge && window.AndroidBridge.onStatus) {
+          window.AndroidBridge.onStatus('connected', '');
+        }
+      };
+
+      ws.onmessage = function (event) {
+        if (typeof event.data === 'string') {
+          term.write(event.data);
+        } else if (event.data instanceof ArrayBuffer) {
+          const text = utf8Decoder.decode(new Uint8Array(event.data), { stream: true });
+          if (text) term.write(text);
+        }
+      };
+
+      ws.onclose = function (event) {
+        term.writeln('\r\n\x1b[33m[Sesión finalizada]\x1b[0m');
+        if (window.AndroidBridge && window.AndroidBridge.onStatus) {
+          window.AndroidBridge.onStatus('closed', event.reason || '');
+        }
+      };
+
+      ws.onerror = function () {
+        term.writeln('\r\n\x1b[31m[Error de conexión WebSocket]\x1b[0m');
+        if (window.AndroidBridge && window.AndroidBridge.onStatus) {
+          window.AndroidBridge.onStatus('error', 'Error de conexión WebSocket');
+        }
+      };
+
+      term.onData(function (data) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(utf8Encoder.encode(data));
+        }
+      });
+
+      window.termSendInput = function (str) {
+        if (ws && ws.readyState === WebSocket.OPEN && typeof str === 'string') {
+          ws.send(utf8Encoder.encode(str));
+        }
+      };
+
+      window.termFocus = function () {
+        term.focus();
+      };
+
+      window.termSetFontSize = function (size) {
+        term.options.fontSize = size;
+        notifyResize();
+      };
+    })();
+  </script>
+</body>
+</html>

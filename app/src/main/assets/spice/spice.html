@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
+  <title>Incus SPICE VGA</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #0b0d10;
+      color: #e6edf3;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: auto;
+    }
+    #spice-wrapper {
+      width: 100%;
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #spice-screen {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      width: 100%;
+      touch-action: none;
+    }
+    #spice-screen canvas {
+      background: #000;
+      display: block;
+    }
+    body.fit-mode #spice-screen canvas {
+      width: 100% !important;
+      height: auto !important;
+      max-height: 100vh;
+      object-fit: contain;
+    }
+    #spice-msg {
+      display: none;
+    }
+  </style>
+</head>
+<body class="fit-mode">
+  <div id="spice-wrapper">
+    <div id="spice-screen" tabindex="0"></div>
+    <div id="spice-msg"></div>
+  </div>
+
+  <script type="module">
+    import { SpiceMainConn, sendCtrlAltDel } from './main.js';
+    import * as Messages from './spicemsg.js';
+    import { Constants } from './enums.js';
+    import { KeyNames } from './atKeynames.js';
+    import { keycode_to_start_scan, keycode_to_end_scan } from './utils.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const wsUrl = params.get('ws');
+    const screenEl = document.getElementById('spice-screen');
+
+    let rightClickArmed = false;
+
+    function reportStatus(state, msg) {
+      if (window.AndroidBridge && window.AndroidBridge.onSpiceStatus) {
+        window.AndroidBridge.onSpiceStatus(state, msg || '');
+      }
+    }
+
+    function sendRawKey(scanCode, isDown) {
+      const sc = window.sc;
+      if (!sc || !sc.inputs || sc.inputs.state !== 'ready') return;
+      const msg = new Messages.SpiceMiniData();
+      if (isDown) {
+        const key = new Messages.SpiceMsgcKeyDown();
+        key.code = scanCode;
+        msg.build_msg(Constants.SPICE_MSGC_INPUTS_KEY_DOWN, key);
+      } else {
+        const key = new Messages.SpiceMsgcKeyUp();
+        key.code = (scanCode & 0xff00) ? (0x8000 | scanCode) : (0x80 | scanCode);
+        msg.build_msg(Constants.SPICE_MSGC_INPUTS_KEY_UP, key);
+      }
+      sc.inputs.send_msg(msg);
+    }
+
+    function sendJsKey(jsKeyCode, withShift = false) {
+      const startScan = keycode_to_start_scan(jsKeyCode);
+      if (!startScan) return;
+      if (withShift) sendRawKey(KeyNames.KEY_ShiftL, true);
+      sendRawKey(startScan, true);
+      sendRawKey(startScan, false);
+      if (withShift) sendRawKey(KeyNames.KEY_ShiftL, false);
+    }
+
+    function sendPointerMove(offsetX, offsetY) {
+      const sc = window.sc;
+      if (!sc || !sc.inputs || sc.inputs.state !== 'ready') return;
+      const ev = { offsetX: Math.round(offsetX), offsetY: Math.round(offsetY) };
+      const msg = new Messages.SpiceMiniData();
+      if (sc.mouse_mode === Constants.SPICE_MOUSE_MODE_CLIENT) {
+        const move = new Messages.SpiceMsgcMousePosition(sc, ev);
+        msg.build_msg(Constants.SPICE_MSGC_INPUTS_MOUSE_POSITION, move);
+      } else {
+        const move = new Messages.SpiceMsgcMouseMotion(sc, ev);
+        msg.build_msg(Constants.SPICE_MSGC_INPUTS_MOUSE_MOTION, move);
+      }
+      if (sc.inputs.waiting_for_ack < 2 * Constants.SPICE_INPUT_MOTION_ACK_BUNCH) {
+        sc.inputs.send_msg(msg);
+        sc.inputs.waiting_for_ack++;
+      }
+    }
+
+    function sendMouseButton(buttonIndex, isDown) {
+      const sc = window.sc;
+      if (!sc || !sc.inputs || sc.inputs.state !== 'ready') return;
+      const msg = new Messages.SpiceMiniData();
+      const ev = { button: buttonIndex };
+      if (isDown) {
+        const press = new Messages.SpiceMsgcMousePress(sc, ev);
+        msg.build_msg(Constants.SPICE_MSGC_INPUTS_MOUSE_PRESS, press);
+      } else {
+        const release = new Messages.SpiceMsgcMouseRelease(sc, ev);
+        msg.build_msg(Constants.SPICE_MSGC_INPUTS_MOUSE_RELEASE, release);
+      }
+      sc.inputs.send_msg(msg);
+    }
+
+    function touchToCanvasCoords(touch) {
+      const canvas = screenEl.querySelector('canvas');
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const x = ((touch.clientX - rect.left) * canvas.width) / rect.width;
+      const y = ((touch.clientY - rect.top) * canvas.height) / rect.height;
+      return {
+        x: Math.max(0, Math.min(canvas.width - 1, x)),
+        y: Math.max(0, Math.min(canvas.height - 1, y))
+      };
+    }
+
+    let activeTouchDown = false;
+    let activeButton = 0;
+
+    screenEl.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      const pt = touchToCanvasCoords(e.touches[0]);
+      if (!pt) return;
+      e.preventDefault();
+      activeButton = rightClickArmed ? 2 : 0;
+      rightClickArmed = false;
+      sendPointerMove(pt.x, pt.y);
+      sendMouseButton(activeButton, true);
+      activeTouchDown = true;
+    }, { passive: false });
+
+    screenEl.addEventListener('touchmove', (e) => {
+      if (e.touches.length !== 1 || !activeTouchDown) return;
+      const pt = touchToCanvasCoords(e.touches[0]);
+      if (!pt) return;
+      e.preventDefault();
+      sendPointerMove(pt.x, pt.y);
+    }, { passive: false });
+
+    screenEl.addEventListener('touchend', (e) => {
+      if (!activeTouchDown) return;
+      e.preventDefault();
+      sendMouseButton(activeButton, false);
+      activeTouchDown = false;
+      if (window.AndroidBridge && window.AndroidBridge.onRightClickConsumed) {
+        window.AndroidBridge.onRightClickConsumed();
+      }
+    }, { passive: false });
+
+    window.spiceSendCtrlAltDel = function () {
+      try {
+        sendCtrlAltDel();
+      } catch (e) {
+        console.error(e);
+      }
+    };
+
+    window.spiceSetRightClickArmed = function (armed) {
+      rightClickArmed = !!armed;
+    };
+
+    window.spiceSetFitMode = function (fit) {
+      if (fit) {
+        document.body.classList.add('fit-mode');
+      } else {
+        document.body.classList.remove('fit-mode');
+      }
+    };
+
+    window.spiceSendSpecialKey = function (name) {
+      const map = {
+        'ESC': 27,
+        'TAB': 9,
+        'ENTER': 13,
+        'BACKSPACE': 8,
+        'UP': 38,
+        'DOWN': 40,
+        'LEFT': 37,
+        'RIGHT': 39,
+        'F1': 112, 'F2': 113, 'F3': 114, 'F4': 115,
+        'F5': 116, 'F6': 117, 'F7': 118, 'F8': 119,
+        'F9': 120, 'F10': 121, 'F11': 122, 'F12': 123,
+        'HOME': 36, 'END': 35, 'PGUP': 33, 'PGDN': 34, 'DEL': 46
+      };
+      const code = map[name];
+      if (code) sendJsKey(code, false);
+    };
+
+    window.spiceSendText = function (text) {
+      if (!text) return;
+      const shiftChars = {
+        '!': 49, '@': 50, '#': 51, '$': 52, '%': 53, '^': 54, '&': 55, '*': 56, '(': 57, ')': 48,
+        '_': 189, '+': 187, '{': 219, '}': 221, '|': 220, ':': 186, '"': 222, '<': 188, '>': 190,
+        '?': 191, '~': 192
+      };
+      const plainChars = {
+        '-': 189, '=': 187, '[': 219, ']': 221, '\\': 220, ';': 186, "'": 222, ',': 188, '.': 190,
+        '/': 191, '`': 192, ' ': 32
+      };
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        const code = ch.charCodeAt(0);
+        if (ch === '\n') {
+          sendJsKey(13, false);
+        } else if (ch === '\t') {
+          sendJsKey(9, false);
+        } else if (ch >= 'a' && ch <= 'z') {
+          sendJsKey(ch.toUpperCase().charCodeAt(0), false);
+        } else if (ch >= 'A' && ch <= 'Z') {
+          sendJsKey(code, true);
+        } else if (ch >= '0' && ch <= '9') {
+          sendJsKey(code, false);
+        } else if (shiftChars[ch]) {
+          sendJsKey(shiftChars[ch], true);
+        } else if (plainChars[ch]) {
+          sendJsKey(plainChars[ch], false);
+        }
+      }
+    };
+
+    if (!wsUrl) {
+      reportStatus('error', 'URL WebSocket SPICE no proporcionada');
+    } else {
+      try {
+        reportStatus('connecting', '');
+        window.sc = new SpiceMainConn({
+          uri: wsUrl,
+          screen_id: 'spice-screen',
+          message_id: 'spice-msg',
+          password: '',
+          onerror: function (err) {
+            const msg = (err && err.message) ? err.message : String(err || 'Error SPICE');
+            reportStatus('error', msg);
+          },
+          onsuccess: function () {
+            reportStatus('connected', '');
+          }
+        });
+      } catch (e) {
+        reportStatus('error', e.message || String(e));
+      }
+    }
+  </script>
+</body>
+</html>
