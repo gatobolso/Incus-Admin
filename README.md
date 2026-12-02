@@ -55,7 +55,7 @@ app/src/main/
 ├── assets/
 │   ├── spice/                  # Cliente web SPICE para consola gráfica VGA
 │   └── xterm/                  # Cliente xterm.js para terminal y consola de texto
-├── java/com/piciado/incus_admin/
+├── java/com/gatobolso/incus_admin/
 │   ├── core/
 │   │   ├── data/               # Repositorio de servidores (DataStore)
 │   │   ├── model/              # Modelos de dominio (ServerProfile, etc.)

@@ -5,13 +5,13 @@ plugins {
 }
 
 android {
-    namespace = "com.piciado.incus_admin"
+    namespace = "com.gatobolso.incus_admin"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.piciado.incus_admin"
+        applicationId = "com.gatobolso.incus_admin"
         minSdk = 24
         targetSdk = 37
         versionCode = 1
